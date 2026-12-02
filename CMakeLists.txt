@@ -2125,6 +2125,16 @@ target_link_options(veyra_hdr_tuning_tests PRIVATE /STACK:33554432)
     # Keep the system library pragmas in QmlPlayerBridge_p.h so MSVC does
     # not put Unicode Qt paths in a response file.
     target_sources(veyra_qml_bridge PRIVATE src/remoteplay/ControllerInput.cpp)
+    # ControllerInput::feedback calls remoteplay::monotonic100ns(), defined in
+    # Validation.cpp. Official Remote Play builds get that from
+    # veyra_remoteplay_core. Xbox-only builds do not create that library, so
+    # compile the same source into the bridge. Skip it when the core library
+    # already exists to avoid duplicate symbols.
+    if(TARGET veyra_remoteplay_core)
+      target_link_libraries(veyra_qml_bridge PRIVATE veyra_remoteplay_core)
+    else()
+      target_sources(veyra_qml_bridge PRIVATE src/remoteplay/Validation.cpp)
+    endif()
     target_link_libraries(veyra_qml_bridge PUBLIC $<TARGET_LINKER_FILE:SDL3::SDL3-static>)
     target_link_libraries(veyra_qml_bridge PRIVATE SDL3::Headers)
   endif()
