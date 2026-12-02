@@ -8,6 +8,7 @@
 #include <rtc/rtc.hpp>
 
 #include <nlohmann/json.hpp>
+#include <cctype>
 #include <random>
 #include <sstream>
 
@@ -111,6 +112,32 @@ std::string withoutCandidates(const std::string& sdp) {
     return out;
 }
 
+// Off the home network the console can only answer at our public (server-reflexive) address, which
+// libjuice learns from a STUN server; host-only gathering reaches a console on the same LAN only.
+// libjuice uses one STUN server (libdatachannel picks one at random from the list), so exactly one is
+// configured: Microsoft's, the first entry of the reference clients' list (XStreaming, MIT).
+// VEYRA_XBOX_STUN=host[:port] replaces it; VEYRA_XBOX_STUN=off restores host-only gathering.
+constexpr const char* kDefaultStunUrl = "stun:worldaz.relay.teams.microsoft.com:3478";
+
+std::string stunUrl() {
+    char value[256] = {};
+    const DWORD length = GetEnvironmentVariableA("VEYRA_XBOX_STUN", value, DWORD(sizeof(value)));
+    if (length == 0) return kDefaultStunUrl;
+    if (length >= sizeof(value)) {
+        veyra::log::warn("xbox", "VEYRA_XBOX_STUN is too long; using the default STUN server");
+        return kDefaultStunUrl;
+    }
+    const std::string text(value, length);
+    if (text == "off" || text == "OFF" || text == "0") return {};
+    for (const char c : text) {
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == ':')) {
+            veyra::log::warn("xbox", "VEYRA_XBOX_STUN is not host[:port]; using the default STUN server");
+            return kDefaultStunUrl;
+        }
+    }
+    return "stun:" + text;
+}
+
 } // namespace
 
 WebRtcSession::WebRtcSession() { logOnce(); }
@@ -143,6 +170,19 @@ bool WebRtcSession::start(Signaling& signaling, std::string* error, std::chrono:
     config.disableAutoNegotiation = true;
     config.maxMessageSize = 256 * 1024;
     if (!bindAddress_.empty()) config.bindAddress = bindAddress_;
+    // Tests bind to loopback and stay host-only (no network access, no STUN wait).
+    if (bindAddress_.empty()) {
+        if (const std::string url = stunUrl(); !url.empty()) {
+            try {
+                config.iceServers.emplace_back(url);
+                log::info("xbox", "ICE: STUN " + url.substr(5));
+            } catch (const std::exception& e) {
+                log::warn("xbox", std::string("ICE: STUN server ignored: ") + e.what());
+            }
+        } else {
+            log::info("xbox", "ICE: host candidates only (VEYRA_XBOX_STUN=off)");
+        }
+    }
     auto connection = std::make_shared<rtc::PeerConnection>(config);
     { std::lock_guard lock(gate_->mutex); pc_ = std::move(connection); }
 
@@ -237,14 +277,19 @@ bool WebRtcSession::start(Signaling& signaling, std::string* error, std::chrono:
     pc_->setLocalDescription(rtc::Description::Type::Offer);
     {
         std::unique_lock lock(mutex_);
-        changed_.wait_for(lock, std::chrono::seconds(5), [&] { return pc_->gatheringState() == rtc::PeerConnection::GatheringState::Complete; });
+        // A STUN round trip can outlast the host-only budget; past it, the offer goes out with
+        // whatever was gathered (the host candidates at least), as before.
+        const auto budget = config.iceServers.empty() ? std::chrono::seconds(5) : std::chrono::seconds(8);
+        changed_.wait_for(lock, budget, [&] { return pc_->gatheringState() == rtc::PeerConnection::GatheringState::Complete; });
     }
     const auto local = pc_->localDescription();
     if (!local) return fail("no local description");
     const std::string offer = withoutCandidates(std::string(*local));
     std::vector<IceCandidate> candidates;
+    size_t reflexive = 0;
     for (const auto& c : local->candidates()) {
         std::string text = c.candidate();
+        if (text.find(" typ srflx") != std::string::npos) ++reflexive;
         if (text.rfind("a=", 0) == 0) text = text.substr(2);
         candidates.push_back({text, c.mid(), c.mid() == "0" ? 0 : (c.mid() == "1" ? 1 : 2)});
         if (GetEnvironmentVariableA("VEYRA_XBOX_RTC_DEBUG", nullptr, 0) > 0) log::info("xbox", "local candidate [" + text + "] mid " + c.mid());
@@ -286,12 +331,15 @@ bool WebRtcSession::start(Signaling& signaling, std::string* error, std::chrono:
             log::warn("xbox", std::string("remote candidate ignored: ") + e.what() + " [" + text + "]");
         }
     }
-    log::info("xbox", "local candidates " + std::to_string(candidates.size()) + ", remote " + std::to_string(added));
+    log::info("xbox", "local candidates " + std::to_string(candidates.size()) + " (server-reflexive " +
+                          std::to_string(reflexive) + "), remote " + std::to_string(added));
     if (added == 0) return fail("the console sent no usable network candidates");
 
     std::unique_lock lock(mutex_);
     if (!changed_.wait_for(lock, timeout, [&] { return connected_.load() || failed_.load(); }) || !connected_)
-        return fail(failed_ ? "the connection to the console failed (network or firewall)" : "timed out connecting to the console");
+        return fail(failed_ ? "the connection to the console failed (network or firewall)"
+                    : reflexive == 0 ? "timed out connecting to the console (no public address was learned, so only a console on this network can answer)"
+                                     : "timed out connecting to the console");
     return true;
 }
 

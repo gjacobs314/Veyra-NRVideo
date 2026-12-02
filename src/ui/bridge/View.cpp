@@ -478,6 +478,12 @@ void QmlPlayerBridge::autoResumeLastSource(bool allowCapture) {
         veyra::log::info("ui-startup", "automatic capture skipped while another Veyra holds the primary log");
         return;
     }
+    // Starting an Xbox session ends any other stream of that console (the Xbox app, a browser), so it
+    // is never started without the user asking for it.
+    if (last.value(QStringLiteral("kind")).toString() == QLatin1String("xbox")) {
+        veyra::log::info("ui-startup", "automatic Xbox resume skipped: a new session would end the console's current stream");
+        return;
+    }
     veyra::log::info("ui-startup","automatically resuming the last source");
     // Screen resume only restores a selection and opens its dialog.
     const bool startupFullscreen = impl_->prefBool("startFullscreen", false) &&

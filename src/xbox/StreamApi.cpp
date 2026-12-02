@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <sstream>
 #include <thread>
 
@@ -215,6 +216,7 @@ bool StreamApi::teredoIpv4(const std::string& ipv6, std::string* ipv4, int* port
 
 std::vector<IceCandidate> StreamApi::parseIce(const std::string& exchangeResponse) {
     std::vector<IceCandidate> out;
+    std::set<std::string> derived; // "ip port" already added from a Teredo candidate
     const json list = json::parse(exchangeResponse);
     if (!list.is_array()) throw std::runtime_error("the console's ICE candidates are not an array");
     for (const auto& c : list) {
@@ -236,8 +238,24 @@ std::vector<IceCandidate> StreamApi::parseIce(const std::string& exchangeRespons
         std::string ipv4;
         int port = 0;
         if (parts.size() > 4 && parts[4].rfind("2001", 0) == 0 && teredoIpv4(parts[4], &ipv4, &port)) {
-            out.push_back({"a=candidate:10 1 UDP 1 " + ipv4 + " 9002 typ host ", candidate.sdpMid, candidate.sdpMLineIndex});
-            out.push_back({"a=candidate:11 1 UDP 1 " + ipv4 + " " + std::to_string(port) + " typ host ", candidate.sdpMid, candidate.sdpMLineIndex});
+            // XStreaming (MIT, src/xCloud/teredoCandidates.ts) also tries the candidate's own port and the
+            // Xbox game port 3074 on the console's public IPv4. Its Teredo-server addresses are not added:
+            // they belong to the relay, not the console.
+            int candidatePort = 0;
+            if (parts.size() > 5) {
+                char* end = nullptr;
+                const long value = std::strtol(parts[5].c_str(), &end, 10);
+                if (end && *end == '\0' && value > 0 && value <= 65535) candidatePort = int(value);
+            }
+            const int ports[] = {9002, port, candidatePort, 3074};
+            int foundation = 10;
+            for (const int p : ports) {
+                if (p <= 0 || p > 65535) continue;
+                const std::string key = ipv4 + " " + std::to_string(p);
+                if (!derived.insert(key).second) continue;
+                out.push_back({"a=candidate:" + std::to_string(foundation++) + " 1 UDP 1 " + key + " typ host ",
+                               candidate.sdpMid, candidate.sdpMLineIndex});
+            }
         }
         out.push_back(std::move(candidate));
     }

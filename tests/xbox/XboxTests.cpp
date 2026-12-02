@@ -135,7 +135,11 @@ void apiTests() {
     check(consoles.size() == 1 && consoles[0].serverId == "F4001234ABCD5678" && consoles[0].name == "客厅 Series X" && consoles[0].powerState == "ConnectedStandby", "console list (entries without a server id are skipped)");
 
     const auto ice = StreamApi::parseIce(R"([{"candidate":"a=candidate:1 1 UDP 100 2001:0:4136:e378:8000:63bf:3fff:fdd2 9002 typ host","sdpMid":"0","sdpMLineIndex":"0"},{"candidate":"a=candidate:2 1 UDP 90 192.168.1.30 9002 typ host","sdpMid":"0","sdpMLineIndex":0},{"candidate":"a=end-of-candidates"}])");
-    check(ice.size() == 4, "a Teredo candidate adds two IPv4 candidates; end-of-candidates is dropped");
+    check(ice.size() == 5, "a Teredo candidate adds three IPv4 candidates (9002, Teredo port, 3074); end-of-candidates is dropped");
+    check(ice[2].candidate.find("192.0.2.45 3074 typ host") != std::string::npos && ice[3].candidate.find("2001:0:4136") != std::string::npos,
+          "the game port follows, then the original Teredo candidate");
+    const auto twice = StreamApi::parseIce(R"([{"candidate":"a=candidate:1 1 UDP 100 2001:0:4136:e378:8000:63bf:3fff:fdd2 9002 typ host","sdpMid":"0","sdpMLineIndex":0},{"candidate":"a=candidate:3 1 UDP 100 2001:0:4136:e378:8000:63bf:3fff:fdd2 3074 typ host","sdpMid":"0","sdpMLineIndex":0}])");
+    check(twice.size() == 5, "IPv4 candidates derived from repeated Teredo addresses are not duplicated");
     check(ice[0].candidate.find("192.0.2.45 9002") != std::string::npos && ice[1].candidate.find("192.0.2.45 40000") != std::string::npos, "the IPv4 candidates use port 9002 and the Teredo port");
 
     auto http = std::make_shared<FakeTransport>();
