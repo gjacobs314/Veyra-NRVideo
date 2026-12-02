@@ -185,7 +185,10 @@ jobs:
           $savedPath = $env:PATH
           try {
             $env:PATH = "$env:QT_ROOT_DIR\bin;$env:SystemRoot\System32;$env:SystemRoot"
+            # --no-system-dxc-compiler keeps windeployqt from copying dxcompiler.dll and
+            # dxil.dll from the runner's Windows SDK (Qt 6.8 flag). The guard below stays.
             & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --qmldir qml --no-translations `
+              --no-system-dxc-compiler `
               --skip-plugin-types qmltooling,generic "$stage\veyra_qml_ui.exe"
             if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE" }
           } finally {
